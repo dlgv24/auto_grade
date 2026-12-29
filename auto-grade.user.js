@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         МЭШ · Учебные умения
 // @namespace    auto-grade.mesh
-// @version      1.4.0
-// @description  Проверка и оценка учебных умений в открытом журнале.
+// @version      1.5.0
+// @description  Оценка учебных умений в открытом журнале.
 // @match        https://school.mos.ru/teacher/*
 // @run-at       document-idle
 // @noframes
@@ -47,10 +47,13 @@
     * {box-sizing:border-box} [hidden]{display:none!important}
     section {width:min(360px,92vw);padding:0 16px 16px}
     header,nav {display:flex;align-items:center;gap:8px} header{padding:10px 14px;justify-content:space-between}
-    button {font:inherit;border:0;border-radius:9px;color:inherit;background:#edf3fa;padding:8px}
+    button,select {font:inherit;border:0;border-radius:9px;color:inherit;background:#edf3fa;padding:8px}
     button {cursor:pointer;font-weight:600} button:hover{filter:brightness(.94)}
     progress {width:100%;margin:5px 0 10px;accent-color:#036cbd}
-    nav{flex-wrap:wrap} #start,#preview{width:100%} #start{background:#036cbd;color:white}
+    nav{flex-wrap:wrap} #start{width:100%} #start{background:#036cbd;color:white}
+    label{display:block;margin:10px 0 4px;font-weight:600}
+    select{width:100%;min-width:0} #refresh{font-size:13px}
+    #timer{font-variant-numeric:tabular-nums}
     #stop{color:#ac223b} #status{margin-top:12px;font-weight:600}
     small {display:block;color:#546678} #counts{font-size:13px} progress{height:7px}
   `;
@@ -63,21 +66,24 @@
   }
   ui.append(style);
   const header = add(ui,'header');
-  add(header,'strong','МЭШ · Учебные умения');
+  add(header,'strong','Учебные умения');
   add(header,'button','Свернуть',{id:'toggle'});
   const panel = add(ui,'section');
-  add(panel,'small','Текущая таблица · версия 1.4.0');
+  add(panel,'small','Текущая таблица · версия 1.5.0');
   add(panel,'small','Ответ на все вопросы — «Почти всегда». Уже оценённые пропускаются.');
+  add(panel,'label','Начать с ученика',{htmlFor:'student'});
+  const picker = add(panel,'select','',{id:'student'});
+  const refresh = add(panel,'button','Обновить список',{id:'refresh'});
   const nav = add(panel,'nav');
   nav.style.marginTop = '12px';
   add(nav,'button','Запустить с сохранением',{id:'start'});
-  add(nav,'button','Проверить без сохранения',{id:'preview'});
   add(nav,'button','Пауза',{id:'pause',hidden:true});
   add(nav,'button','Стоп',{id:'stop',hidden:true});
   add(panel,'div','Готово к запуску',{id:'status',role:'status'});
   add(panel,'progress','',{id:'progress',value:0,max:1});
   add(panel,'div','',{id:'counts'});
-  add(panel,'small','Проверка заполнит одну анкету и остановится до нажатия «Сохранить».',{id:'detail'});
+  add(panel,'small','Будут обработаны строки от выбранного ученика до конца таблицы.',{id:'detail'});
+  add(panel,'small','',{id:'timer'});
   document.body.append(host);
   const get = id => ui.getElementById(id);
   const current = () => route.test(location.pathname);
@@ -96,26 +102,53 @@
     toggle();
   }
   if (typeof GM_registerMenuCommand === 'function')
-    GM_registerMenuCommand('Открыть панель МЭШ', showPanel);
+    GM_registerMenuCommand('Открыть панель «Учебные умения»', showPanel);
   window.addEventListener('keydown', event => {
     if (event.altKey && event.shiftKey && event.code === 'KeyU') showPanel();
   }, true);
 
   // The teacher portal can switch journals without reloading the document.
-  let previousURL = location.href;
-  setInterval(() => {
-    if (!host.isConnected && document.body) document.body.append(host);
-    if (location.href === previousURL) return;
-    if (!running && current()) {
-      showPanel();
+  let previousPath = location.pathname;
+  function resetPicker() {
+    picker.replaceChildren();
+    add(picker,'option','С первого ученика',{value:'1'});
+    get('status').textContent = 'Готово к запуску';
+    get('progress').value = 0;
+    get('counts').textContent = '';
+    get('detail').textContent = 'Если ученика нет в списке, нажмите «Обновить список».';
+  }
+  function showNames(names, selected = 1) {
+    picker.replaceChildren();
+    for (const [n,name] of [...names].sort(([a],[b]) => a-b)) {
+      const option = add(picker,'option',n + '. ' + name,{value:String(n)});
+      option.dataset.name = name;
     }
-    previousURL = location.href;
-  }, 750);
+    picker.value = String(selected);
+  }
+  function syncJournal() {
+    if (!host.isConnected && document.body) document.body.append(host);
+    if (running) return;
+    if (location.pathname !== previousPath) {
+      previousPath = location.pathname;
+      resetPicker();
+      if (current()) showPanel();
+    }
+    if (!current() || picker.options[0]?.dataset.name) return;
+    // Do not move the teacher's scroll position just to populate the menu.
+    try {
+      const visible = rows();
+      if (visible.has(1)) showNames([...visible].map(([n,item]) => [n,item.name]));
+    } catch (error) {
+      get('detail').textContent = error.message;
+    }
+  }
+  resetPicker();
+  setInterval(syncJournal, 750);
 
   function controls(active) {
     running = active;
     paused = stopped = false;
-    get('preview').hidden = get('start').hidden = active;
+    get('start').hidden = refresh.hidden = picker.disabled = active;
     get('pause').hidden = get('stop').hidden = !active;
     get('pause').textContent = 'Пауза';
   }
@@ -131,24 +164,33 @@
       fail('Журнал изменился. Обработка остановлена.');
   }
   async function ready() {
-    while (paused && !stopped) await sleep(100);
+    while (paused && !stopped) { check(); await sleep(100); }
     check();
   }
   async function waitFor(read, error, timeout = 15000) {
-    for (let elapsed = 0; elapsed < timeout; elapsed += 100) {
-      await ready();
-      const value = read();
-      if (value) return value;
-      await sleep(100);
+    let elapsed = 0;
+    try {
+      while (elapsed < timeout) {
+        await ready();
+        const tick = performance.now();
+        const value = read();
+        if (value) return value;
+        if (elapsed >= 1000)
+          get('timer').textContent = 'Ожидание ' + Math.floor(elapsed/1000) + ' из ' + Math.ceil(timeout/1000) + ' с';
+        await sleep(100);
+        elapsed += performance.now() - tick;
+      }
+      check();
+      fail(typeof error === 'function' ? error() : error);
+    } finally {
+      get('timer').textContent = '';
     }
-    fail(typeof error === 'function' ? error() : error);
   }
   function report(message, row = 0, total = 0) {
-    const action = job.save ? 'С сохранением' : 'Без сохранения';
-    get('status').textContent = action + (row ? ' · строка ' + row + ' из ' + total : '');
+    get('status').textContent = row ? 'Строка ' + row + ' из ' + total : 'Текущая таблица';
     get('detail').textContent = message;
-    get('progress').max = total || 1;
-    get('progress').value = row;
+    get('progress').max = total ? total - job.first + 1 : 1;
+    get('progress').value = job.saved + job.skipped;
     get('counts').textContent = 'Сохранено ' + job.saved + ' · Уже оценено ' + job.skipped;
   }
 
@@ -177,12 +219,15 @@
     const first = await waitFor(() => rows().values().next().value,
       'Не найдены строки учеников. Проверьте авторизацию, таблицу и фильтры.', 30000);
     const area = scrollArea(first.el);
-    const names = new Map();
+    const originalTop = area.scrollTop;
+    const names = new Map(), offsets = new Map();
     area.scrollTop = 0;
     for (let step = 0; step < 200; step++) {
       await sleep(250);
       await ready();
+      if (!area.isConnected) fail('Таблица обновилась. Нажмите «Обновить список».');
       for (const [n, {name}] of rows()) {
+        if (!offsets.has(n)) offsets.set(n,area.scrollTop);
         if (names.has(n) && names.get(n) !== name) fail('Список изменился во время чтения.');
         names.set(n,name);
       }
@@ -192,20 +237,51 @@
     }
     if (!names.size || !names.has(1) || Math.max(...names.keys()) !== names.size)
       fail('В нумерации учеников есть пропуски.');
-    area.scrollTop = 0;
-    await sleep(300);
-    return {area,names};
+    area.scrollTop = originalTop;
+    await sleep(200);
+    return {names,offsets};
   }
-  async function findRow({area,names}, n) {
-    return waitFor(() => {
-      const visible = rows();
-      const item = visible.get(n);
-      if (item) {
-        if (item.name !== names.get(n)) fail('Порядок учеников изменился.');
-        return item.el;
+
+  // Virtualized tables can replace both rows and their scrolling container.
+  function rowAt(table,n) {
+    const visible = rows();
+    const item = visible.get(n);
+    if (item) {
+      if (item.name !== table.names.get(n)) fail('Порядок учеников изменился. Обновите список.');
+      return item.el;
+    }
+    const first = visible.values().next().value;
+    if (!first) return;
+    const area = scrollArea(first.el);
+    const target = table.offsets.get(n);
+    if (Math.abs(area.scrollTop - target) > 2) area.scrollTop = target;
+    else if (n < Math.min(...visible.keys())) area.scrollTop -= Math.floor(area.clientHeight / 2);
+    else if (n > Math.max(...visible.keys())) area.scrollTop += Math.floor(area.clientHeight / 2);
+  }
+
+  async function openProfile(table,n) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      get('detail').textContent = 'Открываю карточку. Попытка ' + attempt + ' из 3.';
+      const el = await waitFor(() => rowAt(table,n), 'Не найдена строка ' + n + '. Обновите список.',5000);
+      el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+      await sleep(150);
+      // Re-read the row after scrolling instead of clicking a detached element.
+      const fresh = await waitFor(() => rowAt(table,n), 'После прокрутки пропала строка ' + n + '.',4000);
+      if (survey()) fail('Закройте открытую анкету.');
+      if (profile()) {
+        if (attempt === 1) fail('Перед нажатием открылась другая карточка. Закройте её и повторите запуск.');
+        return;
       }
-      if (visible.size && Math.max(...visible.keys()) < n) area.scrollTop += Math.floor(area.clientHeight / 2);
-    }, 'Не удалось найти следующую строку.');
+      fresh.click();
+      const until = performance.now() + 2500;
+      do {
+        await ready();
+        if (profile()) return;
+        await sleep(100);
+      } while (performance.now() < until);
+      if (profile()) return;
+    }
+    fail('Карточка не открылась за три попытки. Проверьте таблицу и продолжите с выбранного ученика.');
   }
 
   function profile() {
@@ -257,7 +333,7 @@
       input.click();
       await sleep(25);
     }
-    let problem = 'МЭШ обновляет кнопку «Сохранить».';
+    let problem = 'Обновляется кнопка «Сохранить».';
     let readySince = 0;
     const save = await waitFor(() => {
       const verified = inspectForm(form);
@@ -269,7 +345,7 @@
       } else if (!btn) {
         problem = 'В анкете не найдена кнопка «Сохранить».';
       } else if (!enabled(btn)) {
-        problem = 'Выбраны все ответы, но МЭШ не активировала кнопку «Сохранить».';
+        problem = 'Выбраны все ответы, но не активна кнопка «Сохранить».';
       } else {
         if (!readySince) readySince = performance.now();
         get('detail').textContent = 'Все ответы выбраны. Проверяю готовность кнопки…';
@@ -278,22 +354,20 @@
       readySince = 0;
       get('detail').textContent = problem + ' Жду обновления…';
     }, () => problem + ' Анкета не отправлена.');
-    if (!job.save) return false;
     check();
     if (!enabled(save) || !form.contains(save)) fail('Кнопка сохранения изменилась.');
     save.click();
-    get('detail').textContent = 'Нажал «Сохранить». Жду подтверждения от МЭШ…';
+    get('detail').textContent = 'Нажал «Сохранить». Жду подтверждения…';
     await sleep(250);
     const close = await waitFor(() => {
       if (!shown(form) || !text(form).includes(success)) return;
       const btn = button(form,'Закрыть','Отмена');
       return enabled(btn) && btn;
-    }, 'Нет подтверждения МЭШ. Проверьте результат вручную, повторной отправки не будет.', 20000);
+    }, 'Нет подтверждения сохранения. Проверьте результат вручную, повторной отправки не будет.', 20000);
     job.saved++;
     close.click();
     await waitFor(() => !survey(), 'Не удалось закрыть результаты.');
     await closeProfile();
-    return true;
   }
   async function waitForAssessment() {
     // React may replace the button while the survey status is loading.
@@ -311,12 +385,12 @@
       if (!btn) return pending('В карточке нет кнопки оценки.');
       const label = text(btn);
       if (btn.matches('[aria-busy=true]') || btn.querySelector('[role=progressbar],.D7mWLE2IzGAxkvgm'))
-        return pending('МЭШ загружает статус оценки.');
+        return pending('Загружается статус оценки.');
       if (label === startText && !enabled(btn)) return pending('Кнопка оценки неактивна.');
       if (lastAction !== label) {
         lastAction = label;
         stableSince = performance.now();
-        reason = 'МЭШ продолжает менять статус оценки.';
+        reason = 'Статус оценки продолжает меняться.';
         get('detail').textContent = 'Проверяю действие «' + label + '»…';
       }
       if (performance.now() - stableSince >= 400) return btn;
@@ -325,19 +399,14 @@
 
   async function processRow(table, n) {
     if (profile() || survey()) fail('Закройте предыдущую карточку или анкету.');
-    const el = await findRow(table,n);
-    el.scrollIntoView({block:'nearest',behavior:'instant'});
-    await sleep(100);
-    await ready();
-    if (!shown(el) || text(el) !== table.names.get(n)) fail('Строка изменилась.');
-    el.click();
+    await openProfile(table,n);
     const currentBtn = await waitForAssessment();
     check();
     if (text(currentBtn) === repeatText) {
       get('detail').textContent = 'Ученик уже оценён. Закрываю карточку…';
       await closeProfile();
       job.skipped++;
-      return true;
+      return;
     }
     if (text(currentBtn) !== startText || !enabled(currentBtn) || !profile()?.contains(currentBtn))
       fail('Карточка закрылась или кнопка стала недоступна.');
@@ -346,43 +415,58 @@
     return fill();
   }
 
-  async function run(save) {
-    job = {path:location.pathname,save,saved:0,skipped:0};
+  async function run(refreshOnly = false) {
+    if (running) return;
+    syncJournal();
+    if (!current()) {
+      get('detail').textContent = 'Откройте таблицу в разделе «Мои журналы».';
+      return;
+    }
+    const first = Number(picker.value);
+    const expected = picker.selectedOptions[0]?.dataset.name;
+    job = {path:location.pathname,first,saved:0,skipped:0};
     controls(true);
-    panel.hidden = false;
-    toggle();
+    showPanel();
     try {
       report('Читаю список учеников…');
+      if (profile() || survey()) fail('Закройте открытую карточку или анкету перед запуском.');
       const table = await roster();
-      for (let n = 1; n <= table.names.size; n++) {
+      await ready();
+      const names = table.names;
+      const changed = !names.has(first) || (expected && names.get(first) !== expected);
+      showNames(names,changed ? 1 : first);
+      if (changed) fail('Список изменился. Выберите начального ученика заново.');
+      if (refreshOnly) {
+        report('Список обновлён. Учеников в таблице — ' + names.size + '.');
+        return;
+      }
+      if (!confirm('Начать со строки ' + first + ' (' + names.get(first) + ') и обработать до строки ' + names.size +
+          ' включительно? Сохранится ответ «Почти всегда» по каждому вопросу для всех ещё не оценённых учеников. Оценка распространяется на все ваши предметы.')) {
+        report('Запуск отменён. Ничего не сохранено.');
+        return;
+      }
+      for (let n = first; n <= names.size; n++) {
+        picker.value = String(n);
         await ready();
-        report('Открываю карточку…',n,table.names.size);
-        if (!await processRow(table,n)) {
-          report('Проверка завершена. Кнопка «Сохранить» не нажата. Закройте анкету без сохранения и выберите «Запустить с сохранением» для всей таблицы.',n,table.names.size);
-          return;
-        }
-        report('Строка обработана.',n,table.names.size);
+        report('Открываю карточку…',n,names.size);
+        await processRow(table,n);
+        report('Строка обработана.',n,names.size);
         await sleep(120);
       }
-      await ready();
-      report(job.save ? 'Таблица обработана.' : 'Все уже оценены. Ничего не сохранено.',table.names.size,table.names.size);
+      report('Таблица обработана.',names.size,names.size);
+      picker.value = '1';
     } catch (error) {
       get('detail').textContent = error.message;
       get('status').textContent += ' · Стоп';
       get('counts').textContent = 'Сохранено ' + job.saved + ' · Уже оценено ' + job.skipped;
     } finally {
       controls(false);
+      syncJournal();
+      if (job.path !== location.pathname)
+        get('detail').textContent = 'Журнал изменился. Обработка остановлена.';
     }
   }
-  function start(save) {
-    if (running) return;
-    if (!current()) {
-      get('detail').textContent = 'Откройте таблицу в разделе «Мои журналы».';
-      return;
-    }
-    if (save && !confirm('Сохранить «Почти всегда» по каждому вопросу для всех ещё не оценённых учеников открытой таблицы? Оценка распространяется на все ваши предметы.')) return;
-    run(save);
-  }
-  get('start').onclick = () => start(true);
-  get('preview').onclick = () => start(false);
+  get('start').onclick = () => run();
+  refresh.onclick = () => run(true);
+  syncJournal();
 })();

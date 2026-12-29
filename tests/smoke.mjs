@@ -10,6 +10,33 @@ const browser = await chromium.launch({executablePath: await headless.executable
 const base = 'https://school.mos.ru/teacher/study-process/journal/my/';
 const html = `<!doctype html><meta charset="utf-8"><div id="root"></div><script>
 const log = event => sessionStorage.events = (sessionStorage.events || '') + event;
+if (location.search === '?long') {
+  root.style.cssText = 'height:180px;overflow:auto;position:relative';
+  const space = document.createElement('div');
+  space.style.height = '560px';
+  root.append(space);
+  let miss = true;
+  function paint() {
+    space.replaceChildren();
+    const first = Math.floor(root.scrollTop/40)+1;
+    for (let i=first;i<=Math.min(14,first+5);i++) {
+      const row = document.createElement('div');
+      row.style.cssText = 'position:absolute;height:40px;top:' + (i-1)*40 + 'px';
+      row.innerHTML = '<span>'+i+'</span><span class="JR_StudentCell-Name" title="Ученик '+i+'">Ученик '+i+'</span>';
+      row.lastChild.onclick = () => {
+        if (i===10 && miss) {miss=false;log('miss10');return}
+        log('open'+i);
+        const card=document.createElement('div');
+        card.innerHTML='<header>Информация об учащемся<button>×</button></header><button>Повторно оценить учебные умения</button>';
+        card.firstChild.firstElementChild.onclick=()=>card.remove();
+        document.body.append(card);
+      };
+      space.append(row);
+    }
+  }
+  root.onscroll = paint;
+  paint();
+} else
 for (let i=1;i<=2;i++) {
   const name = i === 1 ? 'Иванов И.' : 'Петров П.';
   const row = document.createElement('div');
@@ -89,30 +116,33 @@ try {
   const events = () => page.evaluate(()=>sessionStorage.events);
   const detail = page.locator('#mesh-grade #detail');
   const start = () => page.locator('#mesh-grade #start').click();
-  const preview = page.locator('#mesh-grade #preview');
+  const picker = page.locator('#mesh-grade #student');
   await page.goto('https://school.mos.ru/teacher/home');
   await page.evaluate(url => history.pushState({},'',url),base+'1');
   const toggle = page.locator('#mesh-grade #toggle');
-  await preview.waitFor({state:'visible', timeout:3000});
+  await picker.waitFor({state:'visible', timeout:3000});
   assert.equal(await page.locator('#mesh-grade textarea').count(),0);
   await toggle.click();
   await page.evaluate(()=>window.showMesh());
-  assert.ok(await preview.isVisible());
+  assert.ok(await picker.isVisible());
   await toggle.click();
   await page.keyboard.press('Alt+Shift+u');
-  assert.ok(await preview.isVisible());
+  assert.ok(await picker.isVisible());
   await page.evaluate(()=>document.getElementById('mesh-grade').remove());
-  await preview.waitFor({state:'visible',timeout:3000});
+  await picker.waitFor({state:'visible',timeout:3000});
   console.log('panel OK');
   await page.goto(base+'1');
+  assert.equal(await page.locator('#mesh-grade #preview').count(),0);
+  assert.equal(await page.locator('#mesh-grade strong').innerText(),'Учебные умения');
   await start();
+  await detail.getByText(/Запуск отменён/).waitFor();
   assert.equal(await events(),undefined);
   approve = true;
-  await preview.click();
-  await detail.getByText(/Проверка завершена/).waitFor({timeout:10000});
-  assert.equal(await events(),'open1crossopen2form2');
-  assert.equal(await page.locator('label:has-text("Почти всегда") input:checked').count(),3);
-  console.log('preview OK');
+  await picker.selectOption('2');
+  await start();
+  await detail.getByText(/Таблица обработана/).waitFor({timeout:10000});
+  assert.equal(await events(),'open2form2saveclose');
+  console.log('cancel and selected start OK');
   await page.goto(base+'1');
   await page.evaluate(()=>sessionStorage.events='');
   await start();
@@ -142,11 +172,34 @@ try {
   await detail.getByText(/Журнал изменился/).waitFor({timeout:3000});
   assert.equal(await events(),'open1');
   console.log('manual journal change OK');
+  await page.goto(base+'4?long');
+  await page.evaluate(()=>sessionStorage.events='');
+  await page.locator('#mesh-grade #refresh').click();
+  await detail.getByText(/Список обновлён/).waitFor({timeout:6000});
+  assert.equal(await picker.locator('option').count(),14);
+  await picker.selectOption('9');
+  await start();
+  await detail.getByText(/Таблица обработана/).waitFor({timeout:20000});
+  assert.equal(await events(),'open9miss10open10open11open12open13open14');
+  assert.equal(await page.locator('#mesh-grade progress').evaluate(el=>el.value===6 && el.max===6),true);
+  console.log('virtual scrolling, retry at row 10 and progress OK');
+  await page.goto(base+'5');
+  await page.evaluate(()=>{
+    sessionStorage.events='';
+    document.querySelectorAll('#root [title]')[1].onclick=()=>sessionStorage.events+='miss';
+  });
+  await picker.selectOption('2');
+  await start();
+  await detail.getByText(/не открылась за три попытки/).waitFor({timeout:15000});
+  assert.equal(await picker.inputValue(),'2');
+  assert.equal(await events(),'missmissmiss');
+  console.log('bounded retries and resume position OK');
   await page.goto(base+'3?timeout');
   await page.evaluate(()=>sessionStorage.events='');
   await start();
   await detail.getByText(/Нет подтверждения/).waitFor({timeout:30000});
   assert.equal(await events(),'open1crossopen2form2save');
+  assert.equal(await picker.inputValue(),'2');
   assert.deepEqual(errors,[]);
   console.log('unconfirmed save OK');
 } finally { await browser.close(); }
